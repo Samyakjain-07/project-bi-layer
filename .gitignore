@@ -1,0 +1,5 @@
+venv/
+*.csv
+*.xlsx
+.env
+__pycache__/
