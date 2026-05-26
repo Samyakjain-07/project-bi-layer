@@ -1,5 +1,49 @@
+# Python Environment
 venv/
-*.csv
-*.xlsx
-.env
+env/
+ENV/
+.venv
+
+# Python Cache
 __pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+*.egg-info/
+dist/
+build/
+
+# Jupyter
+.ipynb_checkpoints/
+*.ipynb_checkpoints
+
+# DuckDB Artifacts
+*.duckdb.wal
+project_temp.duckdb
+project_test.duckdb
+project_verify.duckdb
+
+# IDE & Editor
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Environment Variables
+.env
+.env.local
+
+# OS Files
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+
+# Testing
+.pytest_cache/
+.coverage
+
+# Note: raw/*.csv and *.ipynb are KEPT as project assets
