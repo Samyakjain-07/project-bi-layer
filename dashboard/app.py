@@ -2,6 +2,12 @@
 BI Layer Dashboard - Executive Intelligence Platform (Refactored)
 Professional Streamlit Dashboard for Revenue, Sales, Customer, and Support Analytics
 Built on DuckDB Analytics Layer with Pandas and Plotly
+
+DEPLOYMENT NOTES:
+- This app expects project.duckdb in the parent directory or specified by DB_PATH
+- All queries are read-only (safe for cloud deployment)
+- Requires Python 3.10+ and packages in requirements.txt
+- For Streamlit Cloud: Add project.duckdb to .gitignore or use external data source
 """
 
 import streamlit as st
@@ -13,6 +19,8 @@ import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 from datetime import datetime, timedelta
 import warnings
+import os
+from pathlib import Path
 
 warnings.filterwarnings('ignore')
 
@@ -82,14 +90,68 @@ st.markdown("""
 # ============================================================================
 
 @st.cache_resource
+def get_database_path():
+    """Get database path - relative to project root"""
+    # Try multiple path strategies for different deployment environments
+    
+    # Strategy 1: Check environment variable (Streamlit Cloud)
+    if 'DB_PATH' in os.environ:
+        return os.environ['DB_PATH']
+    
+    # Strategy 2: Relative path from app.py location (dashboard/app.py)
+    app_dir = Path(__file__).parent  # dashboard/
+    project_root = app_dir.parent     # project root
+    db_path = project_root / 'project.duckdb'
+    
+    if db_path.exists():
+        return str(db_path)
+    
+    # Strategy 3: Current working directory (fallback)
+    local_db = Path.cwd() / 'project.duckdb'
+    if local_db.exists():
+        return str(local_db)
+    
+    # Strategy 4: Return default (will fail with helpful error)
+    return 'project.duckdb'
+
+@st.cache_resource
 def get_duckdb_connection():
     """Establish and cache DuckDB connection (read-only)"""
     try:
-        conn = duckdb.connect('project.duckdb', read_only=True)
+        db_path = get_database_path()
+        
+        # Verify database file exists
+        if not Path(db_path).exists():
+            st.error(f"❌ Database not found at {db_path}")
+            st.error("""
+            **Deployment Setup Required:**
+            - Ensure project.duckdb is in the project root directory
+            - For Streamlit Cloud: Set DB_PATH environment variable to your database location
+            - See deployment guide in docs/STREAMLIT_DEPLOYMENT.md
+            """)
+            st.stop()
+        
+        conn = duckdb.connect(db_path, read_only=True)
+        
+        # Test connection with simple query
+        try:
+            conn.execute("SELECT 1").fetchall()
+        except Exception as test_error:
+            st.error(f"❌ Database connection test failed: {str(test_error)}")
+            st.stop()
+        
         return conn
+        
     except Exception as e:
         st.error(f"❌ Database connection error: {str(e)}")
+        st.error("""
+        **Troubleshooting:**
+        - Verify project.duckdb exists and is readable
+        - Check database file permissions
+        - Ensure DuckDB version matches requirements.txt (>=1.5.2)
+        """)
         st.stop()
+
 
 # ============================================================================
 # DATA LOADING FUNCTIONS WITH CACHING
@@ -146,35 +208,31 @@ def get_executive_kpis(conn):
         result = conn.execute(deal_query).fetchall()
         kpis['avg_deal_size'] = result[0][0] if result else 0
         
-        # Average Satisfaction
+        # Average Satisfaction (from fact_support KPI view)
         satisfaction_query = """
-        SELECT COALESCE(AVG(satisfaction_score), 0) as value
+        SELECT COALESCE(AVG(avg_customer_satisfaction), 0) as value
         FROM fact_support
-        WHERE satisfaction_score > 0
+        WHERE avg_customer_satisfaction > 0
         """
         result = conn.execute(satisfaction_query).fetchall()
         kpis['avg_satisfaction'] = result[0][0] if result else 0
         
         # Total Support Tickets
         tickets_query = """
-        SELECT COALESCE(COUNT(*), 0) as value
+        SELECT COALESCE(SUM(total_tickets), 0) as value
         FROM fact_support
         """
         result = conn.execute(tickets_query).fetchall()
         kpis['total_tickets'] = int(result[0][0]) if result else 0
         
-        # Churn Rate (simplified: customers without recent activity)
-        # This is a placeholder - refine with actual churn definition
-        churn_query = """
-        SELECT COALESCE(0.15, 0) as value
-        """
-        result = conn.execute(churn_query).fetchall()
-        kpis['churn_rate'] = result[0][0] if result else 0
+        # Churn Rate (placeholder - implement with business definition)
+        kpis['churn_rate'] = 0.15  # Default placeholder
         
     except Exception as e:
         st.error(f"❌ Error calculating KPIs: {str(e)}")
     
     return kpis
+
 
 # ============================================================================
 # CHART CREATION FUNCTIONS
@@ -262,7 +320,7 @@ def create_revenue_by_product_chart(conn):
         SELECT 
             dp.product_category as category,
             SUM(CASE WHEN fs.deal_stage = 'CLOSED_WON' THEN fs.sales_amount_usd ELSE 0 END) as product_revenue,
-            COUNT(DISTINCT fs.sales_key) as deal_count
+            COUNT(DISTINCT fs.opportunity_id) as deal_count
         FROM fact_sales fs
         LEFT JOIN dim_product dp ON fs.product_key = dp.product_key
         WHERE dp.product_category IS NOT NULL
@@ -302,12 +360,12 @@ def create_customer_ltv_chart(conn):
         query = """
         SELECT 
             dc.customer_name,
-            COUNT(DISTINCT fs.sales_key) as deal_count,
+            COUNT(DISTINCT fs.opportunity_id) as deal_count,
             SUM(CASE WHEN fs.deal_stage = 'CLOSED_WON' THEN fs.sales_amount_usd ELSE 0 END) as customer_ltv
         FROM fact_sales fs
         LEFT JOIN dim_customer dc ON fs.customer_key = dc.customer_key
         WHERE dc.customer_name IS NOT NULL
-        GROUP BY dc.customer_key, dc.customer_name
+        GROUP BY fs.customer_key, dc.customer_name
         ORDER BY customer_ltv DESC
         LIMIT 10
         """
@@ -459,12 +517,12 @@ def create_satisfaction_by_tier_chart(conn):
         query = """
         SELECT 
             dc.customer_tier,
-            AVG(fs.satisfaction_score) as avg_satisfaction,
-            COUNT(*) as ticket_count,
-            SUM(CASE WHEN fs.ticket_status = 'OPEN' THEN 1 ELSE 0 END) as open_tickets
+            AVG(fs.avg_customer_satisfaction) as avg_satisfaction,
+            SUM(fs.total_tickets) as ticket_count,
+            SUM(CASE WHEN fs.ticket_status = 'Open' THEN fs.open_tickets ELSE 0 END) as open_tickets
         FROM fact_support fs
         LEFT JOIN dim_customer dc ON fs.customer_key = dc.customer_key
-        WHERE fs.satisfaction_score > 0 AND dc.customer_tier IS NOT NULL
+        WHERE fs.avg_customer_satisfaction > 0 AND dc.customer_tier IS NOT NULL
         GROUP BY dc.customer_tier
         """
         
@@ -513,7 +571,7 @@ def create_pipeline_by_stage_chart(conn):
             COALESCE(deal_stage, 'UNKNOWN') as stage,
             COUNT(*) as opportunity_count,
             SUM(forecasted_revenue_usd) as forecasted_value,
-            AVG(deal_probability_pct) as avg_probability
+            AVG(deal_probability) as avg_probability
         FROM fact_sales
         WHERE deal_stage IS NOT NULL
         GROUP BY deal_stage

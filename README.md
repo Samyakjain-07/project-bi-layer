@@ -1,5 +1,7 @@
 # BI Layer - Executive Analytics Dashboard
 
+[![Python](https://img.shields.io/badge/python-3.13-blue)](https://www.python.org/) [![DuckDB](https://img.shields.io/badge/duckdb-1.5.2-orange)](https://duckdb.org/) [![Streamlit](https://img.shields.io/badge/streamlit-1.57.0-red)](https://streamlit.io/)
+
 A **production-grade business intelligence platform** built with Python, DuckDB, and Streamlit. This project demonstrates professional analytics engineering practices: data transformation via medallion architecture, complex SQL analytics, and an interactive executive dashboard.
 
 ## 🎯 Overview
@@ -9,6 +11,12 @@ This BI Layer provides real-time insights into:
 - **Sales Performance**: Sales agent KPIs, deal stage distribution, average deal size analysis
 - **Customer Intelligence**: Segmentation (Enterprise/Mid-Market/SMB), lifetime value analysis, satisfaction metrics
 - **Support Operations**: Ticket volume by priority/type, resolution rates, customer satisfaction tracking
+
+## 🖼️ Screenshots (placeholders)
+Add screenshots to `docs/` and reference them here for portfolio display. Example:
+
+![Dashboard - Executive KPIs](docs/screenshot_kpis.png)
+
 
 **Key Metrics:**
 - Total Revenue: **$10.49M** across 1,619 customers

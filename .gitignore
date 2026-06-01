@@ -1,49 +1,104 @@
-# Python Environment
+# ============================================================================
+# Python Environment & Virtual Environments
+# ============================================================================
 venv/
 env/
 ENV/
 .venv
+*.egg-info/
+dist/
+build/
 
-# Python Cache
+# ============================================================================
+# Python Cache & Compiled Files
+# ============================================================================
 __pycache__/
 *.py[cod]
 *$py.class
 *.so
 .Python
-*.egg-info/
-dist/
-build/
+*.pyo
+*.pyd
 
-# Jupyter
+# ============================================================================
+# Jupyter Notebook Cache
+# ============================================================================
 .ipynb_checkpoints/
+*/.ipynb_checkpoints/
 *.ipynb_checkpoints
 
-# DuckDB Artifacts
+# ============================================================================
+# DuckDB Artifacts & Temporary Databases
+# ============================================================================
 *.duckdb.wal
+*.duckdb.tmp
 project_temp.duckdb
 project_test.duckdb
 project_verify.duckdb
+project_backup.duckdb
 
-# IDE & Editor
+# ============================================================================
+# IDE & Editor Configuration
+# ============================================================================
 .vscode/
 .idea/
 *.swp
 *.swo
 *~
+*.sublime-project
+*.sublime-workspace
 
-# Environment Variables
+# ============================================================================
+# Environment Variables & Secrets
+# ============================================================================
 .env
 .env.local
+.env.*.local
+*.key
+*.pem
 
-# OS Files
+# ============================================================================
+# OS & System Files
+# ============================================================================
 .DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
 Thumbs.db
+.AppleDouble
+.LSOverride
 
-# Logs
+# ============================================================================
+# Logs & Debug Files
+# ============================================================================
 *.log
+logs/
+*.log.*
+debug/
 
-# Testing
+# ============================================================================
+# Testing & Coverage
+# ============================================================================
 .pytest_cache/
 .coverage
+.coverage.*
+htmlcov/
+.tox/
 
-# Note: raw/*.csv and *.ipynb are KEPT as project assets
+# ============================================================================
+# Temporary Files
+# ============================================================================
+*.tmp
+*.temp
+*.bak
+*.backup
+*~
+
+# ============================================================================
+# Project Assets (KEPT - Do NOT ignore)
+# ============================================================================
+# ✅ Keep: raw/*.csv (source data files)
+# ✅ Keep: *.ipynb (Jupyter notebooks - project deliverables)
+# ✅ Keep: project.duckdb (production analytics database)
+# ✅ Keep: docs/*.md (documentation files)
