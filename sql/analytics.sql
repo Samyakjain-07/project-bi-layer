@@ -415,7 +415,7 @@ customer_support AS (
     SELECT
         "Customer Name",
         COUNT(DISTINCT "Ticket ID") AS support_ticket_count,
-        COALESCE(AVG(CAST("Customer Satisfaction Rating" AS DOUBLE)), 0) AS avg_satisfaction_rating
+        AVG(CAST("Customer Satisfaction Rating" AS DOUBLE)) AS avg_satisfaction_rating
     FROM stg_support
     WHERE "Customer Name" IS NOT NULL
     GROUP BY "Customer Name"
@@ -451,7 +451,9 @@ SELECT
     
     -- Support Metrics
     COALESCE(cs.support_ticket_count, 0) AS total_support_tickets,
-    COALESCE(cs.avg_satisfaction_rating, 0) AS customer_satisfaction_rating,
+    -- NULL (not 0) when the customer never opened a ticket — 0 would read as
+    -- "worst possible satisfaction" when it really means "no data"
+    cs.avg_satisfaction_rating AS customer_satisfaction_rating,
     
     -- Engagement Status
     CASE 
@@ -615,10 +617,11 @@ SELECT
         END,
         2
     ) AS revenue_per_support_ticket,
-    CASE 
-        WHEN customer_satisfaction_rating >= 0.9 THEN 'Very Satisfied'
-        WHEN customer_satisfaction_rating >= 0.7 THEN 'Satisfied'
-        WHEN customer_satisfaction_rating >= 0.5 THEN 'Neutral'
+    CASE
+        -- customer_satisfaction_rating is on the raw 1-5 CSAT scale, not 0-1
+        WHEN customer_satisfaction_rating >= 4.5 THEN 'Very Satisfied'
+        WHEN customer_satisfaction_rating >= 3.5 THEN 'Satisfied'
+        WHEN customer_satisfaction_rating >= 2.5 THEN 'Neutral'
         ELSE 'Dissatisfied'
     END AS satisfaction_level,
     purchase_count,
@@ -643,20 +646,21 @@ SELECT
     ROUND(SUM(total_customer_revenue), 2) AS segment_revenue,
     ROUND(AVG(total_customer_revenue), 2) AS avg_customer_revenue,
     ROUND(
-        CASE 
-            WHEN AVG(customer_satisfaction_rating) >= 0.9 
+        CASE
+            -- customer_satisfaction_rating is on the raw 1-5 CSAT scale, not 0-1
+            WHEN AVG(customer_satisfaction_rating) >= 4.5
             THEN 90
-            WHEN AVG(customer_satisfaction_rating) >= 0.7 
+            WHEN AVG(customer_satisfaction_rating) >= 3.5
             THEN 75
-            WHEN AVG(customer_satisfaction_rating) >= 0.5 
+            WHEN AVG(customer_satisfaction_rating) >= 2.5
             THEN 50
             ELSE 25
         END,
         0
     ) AS health_score,
-    CASE 
-        WHEN AVG(customer_satisfaction_rating) >= 0.9 THEN 'Healthy'
-        WHEN AVG(customer_satisfaction_rating) >= 0.7 THEN 'At Risk'
+    CASE
+        WHEN AVG(customer_satisfaction_rating) >= 4.5 THEN 'Healthy'
+        WHEN AVG(customer_satisfaction_rating) >= 3.5 THEN 'At Risk'
         ELSE 'Critical'
     END AS segment_health
 FROM dim_customer_analytics
@@ -679,25 +683,31 @@ SELECT
     purchase_count,
     total_support_tickets,
     ROUND(customer_satisfaction_rating, 2) AS satisfaction_rating,
-    CASE 
-        WHEN customer_status = 'Inactive' AND customer_satisfaction_rating < 0.7 
+    -- customer_satisfaction_rating is on the raw 1-5 CSAT scale (NULL if the
+    -- customer never opened a ticket — treated as "unknown", not "dissatisfied")
+    CASE
+        WHEN customer_status = 'Inactive' AND customer_satisfaction_rating IS NOT NULL
+             AND customer_satisfaction_rating < 3.5
         THEN 'High Risk'
-        WHEN customer_status = 'Inactive' AND customer_satisfaction_rating >= 0.7 
+        WHEN customer_status = 'Inactive'
         THEN 'Medium Risk'
-        WHEN customer_status = 'Active' AND total_support_tickets > 5 AND customer_satisfaction_rating < 0.7 
+        WHEN customer_status = 'Active' AND total_support_tickets > 5
+             AND customer_satisfaction_rating IS NOT NULL AND customer_satisfaction_rating < 3.5
         THEN 'High Risk'
-        WHEN customer_status = 'Active' AND total_support_tickets > 10 
+        WHEN customer_status = 'Active' AND total_support_tickets > 10
         THEN 'Medium Risk'
         ELSE 'Low Risk'
     END AS churn_risk_level,
     RANK() OVER (ORDER BY total_customer_revenue DESC) AS value_rank
 FROM dim_customer_analytics
 WHERE total_customer_revenue > 0
-ORDER BY 
-    CASE 
-        WHEN customer_status = 'Inactive' AND customer_satisfaction_rating < 0.7 THEN 1
-        WHEN customer_status = 'Inactive' AND customer_satisfaction_rating >= 0.7 THEN 2
-        WHEN customer_status = 'Active' AND total_support_tickets > 5 AND customer_satisfaction_rating < 0.7 THEN 3
+ORDER BY
+    CASE
+        WHEN customer_status = 'Inactive' AND customer_satisfaction_rating IS NOT NULL
+             AND customer_satisfaction_rating < 3.5 THEN 1
+        WHEN customer_status = 'Inactive' THEN 2
+        WHEN customer_status = 'Active' AND total_support_tickets > 5
+             AND customer_satisfaction_rating IS NOT NULL AND customer_satisfaction_rating < 3.5 THEN 3
         ELSE 4
     END,
     total_customer_revenue DESC;
@@ -802,26 +812,30 @@ FROM ranked_customers;
 -- ============================================================================
 
 CREATE OR REPLACE VIEW kpi_executive_customer_health AS
+-- customer_satisfaction_rating is on the raw 1-5 CSAT scale (NULL if the
+-- customer never opened a ticket — excluded from satisfaction-based cuts, not
+-- counted as dissatisfied)
 SELECT
-    COUNT(DISTINCT CASE WHEN customer_satisfaction_rating >= 0.8 THEN customer_account END) AS highly_satisfied_customers,
+    COUNT(DISTINCT CASE WHEN customer_satisfaction_rating >= 4.0 THEN customer_account END) AS highly_satisfied_customers,
     COUNT(DISTINCT CASE WHEN customer_status = 'Active' THEN customer_account END) AS active_customers,
     COUNT(DISTINCT CASE WHEN purchase_count > 1 THEN customer_account END) AS repeat_customers,
     ROUND(AVG(customer_satisfaction_rating), 2) AS portfolio_avg_satisfaction,
     ROUND(SUM(total_customer_revenue), 0) AS total_portfolio_revenue,
     ROUND(
-        100 * COUNT(DISTINCT CASE WHEN churn_risk = 'High' THEN customer_account END) / 
+        100 * COUNT(DISTINCT CASE WHEN churn_risk = 'High' THEN customer_account END) /
         COUNT(DISTINCT customer_account),
         2
     ) AS percent_high_risk
 FROM (
-    SELECT 
+    SELECT
         customer_account,
         customer_satisfaction_rating,
         customer_status,
         purchase_count,
         total_customer_revenue,
-        CASE 
-            WHEN customer_status = 'Inactive' AND customer_satisfaction_rating < 0.7 THEN 'High'
+        CASE
+            WHEN customer_status = 'Inactive' AND customer_satisfaction_rating IS NOT NULL
+                 AND customer_satisfaction_rating < 3.5 THEN 'High'
             ELSE 'Other'
         END AS churn_risk
     FROM dim_customer_analytics
@@ -872,4 +886,96 @@ FROM (
 --     ML-ready dataset of churn indicators
 --     Features: Support tickets, satisfaction, inactivity, deal size
 --
+
+
+-- ============================================================================
+-- REVENUE TREND LAYER
+-- Month-over-month revenue trend with window-function growth metrics
+-- ============================================================================
+
+-- KPI: Monthly Revenue Trend with MoM Growth
+-- Business Logic: Track revenue velocity month over month. Uses LAG() to compare
+-- each month against the prior month and a running window SUM() for cumulative
+-- revenue, matching the "actuals vs prior period" view execs expect.
+-- ============================================================================
+
+CREATE OR REPLACE VIEW kpi_revenue_trend_mom AS
+WITH monthly AS (
+    SELECT
+        DATE_TRUNC('month', CAST(order_date AS DATE)) AS month,
+        ROUND(SUM(CAST(revenue AS DOUBLE)), 2) AS revenue,
+        COUNT(DISTINCT Customer_Name) AS active_customers
+    FROM stg_billing
+    WHERE order_date IS NOT NULL AND revenue IS NOT NULL
+    GROUP BY 1
+)
+SELECT
+    month,
+    STRFTIME(month, '%b %Y') AS month_label,
+    revenue,
+    active_customers,
+    LAG(revenue) OVER (ORDER BY month) AS prior_month_revenue,
+    ROUND(
+        (revenue - LAG(revenue) OVER (ORDER BY month))
+        / NULLIF(LAG(revenue) OVER (ORDER BY month), 0) * 100
+    , 2) AS mom_growth_pct,
+    ROUND(
+        SUM(revenue) OVER (ORDER BY month ROWS UNBOUNDED PRECEDING)
+    , 2) AS cumulative_revenue,
+    ROUND(revenue / NULLIF(active_customers, 0), 2) AS revenue_per_customer
+FROM monthly
+ORDER BY month;
+
+
+-- ============================================================================
+-- COHORT RETENTION LAYER
+-- ============================================================================
+
+-- KPI: First-Purchase Cohort Retention
+-- Business Logic: Group customers into cohorts by the month of their first
+-- billing transaction (no CRM signup date is available in this dataset, so
+-- first purchase month is used as the cohort anchor), then measure what
+-- percentage of each cohort is still transacting N months later.
+-- ============================================================================
+
+CREATE OR REPLACE VIEW kpi_cohort_retention AS
+WITH customer_first_purchase AS (
+    SELECT
+        Customer_Name,
+        MIN(DATE_TRUNC('month', CAST(order_date AS DATE))) AS cohort_month
+    FROM stg_billing
+    WHERE Customer_Name IS NOT NULL AND order_date IS NOT NULL
+    GROUP BY Customer_Name
+),
+customer_activity AS (
+    SELECT DISTINCT
+        Customer_Name,
+        DATE_TRUNC('month', CAST(order_date AS DATE)) AS activity_month
+    FROM stg_billing
+    WHERE Customer_Name IS NOT NULL AND order_date IS NOT NULL
+),
+cohort_activity AS (
+    SELECT
+        fp.cohort_month,
+        DATE_DIFF('month', fp.cohort_month, a.activity_month) AS month_number,
+        COUNT(DISTINCT a.Customer_Name) AS active_customers
+    FROM customer_first_purchase fp
+    JOIN customer_activity a ON a.Customer_Name = fp.Customer_Name
+    GROUP BY 1, 2
+),
+cohort_size AS (
+    SELECT cohort_month, COUNT(DISTINCT Customer_Name) AS cohort_size
+    FROM customer_first_purchase
+    GROUP BY 1
+)
+SELECT
+    ca.cohort_month,
+    ca.month_number,
+    ca.active_customers,
+    cs.cohort_size,
+    ROUND(ca.active_customers * 100.0 / cs.cohort_size, 1) AS retention_pct
+FROM cohort_activity ca
+JOIN cohort_size cs USING (cohort_month)
+WHERE ca.month_number >= 0
+ORDER BY 1, 2;
 -- ============================================================================

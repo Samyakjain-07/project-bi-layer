@@ -14,7 +14,7 @@ level = "info"
 
 [server]
 headless = true
-runOnSave = true
+runOnSave = false
 maxUploadSize = 200
 enableXsrfProtection = true
 

@@ -68,9 +68,9 @@ git push origin main
 
 ## 📚 Full Documentation
 
-- **[Deployment Guide](docs/STREAMLIT_DEPLOYMENT.md)** — Comprehensive guide (15 min read)
-- **[Deployment Checklist](docs/DEPLOYMENT_CHECKLIST.md)** — Pre-flight verification (5 min)
-- **[Architecture Docs](docs/dashboard_architecture.md)** — System design explained
+- **[Deployment Guide](STREAMLIT_DEPLOYMENT.md)** — Comprehensive guide (15 min read)
+- **[Deployment Checklist](DEPLOYMENT_CHECKLIST.md)** — Pre-flight verification (5 min)
+- **[Architecture Docs](dashboard_architecture.md)** — System design explained
 
 ---
 
@@ -125,7 +125,7 @@ Add this to:
 | Slow dashboard | Increase cache TTL (see docs) |
 | Permission denied | GitHub repo must be public or you have access |
 
-See **[Full Troubleshooting Guide](docs/STREAMLIT_DEPLOYMENT.md#-troubleshooting)** for detailed solutions.
+See **[Full Troubleshooting Guide](STREAMLIT_DEPLOYMENT.md#-troubleshooting)** for detailed solutions.
 
 ---
 
@@ -143,9 +143,9 @@ See **[Full Troubleshooting Guide](docs/STREAMLIT_DEPLOYMENT.md#-troubleshooting
 
 ## 📞 Need Help?
 
-- 📖 See [STREAMLIT_DEPLOYMENT.md](docs/STREAMLIT_DEPLOYMENT.md) for full guide
-- 🔍 Check [code comments](dashboard/app.py) for implementation details
-- ✅ Review [DEPLOYMENT_CHECKLIST.md](docs/DEPLOYMENT_CHECKLIST.md) before pushing
+- 📖 See [STREAMLIT_DEPLOYMENT.md](STREAMLIT_DEPLOYMENT.md) for full guide
+- 🔍 Check [code comments](../dashboard/app.py) for implementation details
+- ✅ Review [DEPLOYMENT_CHECKLIST.md](DEPLOYMENT_CHECKLIST.md) before pushing
 
 ---
 

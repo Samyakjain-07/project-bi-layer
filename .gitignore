@@ -4,7 +4,7 @@
 venv/
 env/
 ENV/
-.venv
+.venv/
 *.egg-info/
 dist/
 build/
@@ -93,7 +93,6 @@ htmlcov/
 *.temp
 *.bak
 *.backup
-*~
 
 # ============================================================================
 # Project Assets (KEPT - Do NOT ignore)

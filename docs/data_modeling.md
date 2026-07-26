@@ -6,6 +6,14 @@
 **Database:** DuckDB (In-Process Analytics SQL)  
 **Data Grain:** Atomic (Individual Transactions)
 
+> **Implementation status:** this document describes the surrogate-key star
+> schema in `sql/modeling.sql` + `sql/kpi_views.sql`. `init_db.py` does not
+> execute those files — the live pipeline runs `sql/staging.sql` +
+> `sql/analytics.sql`, which use a simpler flat-aggregate design (no
+> surrogate keys, no `dim_date`/`dim_product`). Read this as the dimensional
+> design reference, not as a description of what the running dashboard
+> queries today.
+
 ---
 
 ## Executive Summary
@@ -1174,11 +1182,11 @@ GROUP BY dc.customer_tier, dd.year_month, dp.product_category, dsa.region;
 ## References
 
 **Key Files:**
-- [notebooks/03_data_cleaning.ipynb](../../notebooks/03_data_cleaning.ipynb) - Data quality and transformation
-- [docs/cleaning_log.md](../../docs/cleaning_log.md) - Cleaning decisions and business reasoning
-- [sql/modeling.sql](../../sql/modeling.sql) - Dimension and fact table creation
-- [sql/kpi_views.sql](../../sql/kpi_views.sql) - KPI layer with window functions
-- [dashboard/app.py](../../dashboard/app.py) - Streamlit dashboard implementation
+- [notebooks/02_data_cleaning.ipynb](../notebooks/02_data_cleaning.ipynb) - Data quality and transformation
+- [docs/cleaning_log.md](cleaning_log.md) - Cleaning decisions and business reasoning
+- [sql/modeling.sql](../sql/modeling.sql) - Dimension and fact table creation
+- [sql/kpi_views.sql](../sql/kpi_views.sql) - KPI layer with window functions
+- [dashboard/app.py](../dashboard/app.py) - Streamlit dashboard implementation
 
 **Dimensional Modeling Resources:**
 - Kimball, Ralph. *The Data Warehouse Toolkit*

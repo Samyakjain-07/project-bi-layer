@@ -5,6 +5,16 @@
 **Architecture:** Star Schema with Conformed Dimensions  
 **Database:** DuckDB (in-process OLAP)
 
+> **Implementation status:** this document describes the conformed star-schema
+> design in `sql/modeling.sql` + `sql/kpi_views.sql` (surrogate keys, `dim_date`,
+> `dim_product`, `dim_sales_agent`). That design is **not** wired into
+> `init_db.py` — the live database is built from `sql/staging.sql` +
+> `sql/analytics.sql` instead (flat aggregated `fact_sales`/`fact_support`
+> tables, `dim_customer_analytics` with no surrogate keys, no `dim_date`).
+> Treat this ERD as design documentation for the dimensional model, not as a
+> description of the tables the running dashboard actually queries — see
+> `README.md`'s "SQL Layer Details" section for the live schema.
+
 ---
 
 ## 1. Warehouse Architecture Overview

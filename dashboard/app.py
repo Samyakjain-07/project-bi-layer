@@ -13,7 +13,6 @@ DEPLOYMENT NOTES:
 import streamlit as st
 import duckdb
 import pandas as pd
-import numpy as np
 import plotly.express as px
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
@@ -158,13 +157,20 @@ def get_duckdb_connection():
 # ============================================================================
 
 @st.cache_data(ttl=300)
-def execute_query(query, conn):
-    """Execute query and cache results"""
+def execute_query(query: str):
+    """Execute query and cache results (query string only — never pass conn to cache_data)."""
     try:
+        conn = get_duckdb_connection()
         return conn.execute(query).df()
     except Exception as e:
         st.warning(f"Query execution error: {str(e)}")
         return pd.DataFrame()
+
+
+def run_user_query(query: str) -> pd.DataFrame:
+    """Run ad-hoc SQL without caching (SQL explorer)."""
+    conn = get_duckdb_connection()
+    return conn.execute(query).df()
 
 # ============================================================================
 # KPI CALCULATION FUNCTIONS
@@ -178,32 +184,34 @@ def get_executive_kpis(conn):
         'avg_deal_size': 0,
         'avg_satisfaction': 0,
         'total_tickets': 0,
-        'churn_rate': 0
+        'churn_rate': 0,
+        'revenue_mom_growth_pct': None
     }
-    
+
     try:
-        # Total Revenue (from closed deals)
+        # Total Revenue (from fact_sales aggregated table)
         revenue_query = """
-        SELECT COALESCE(SUM(CASE WHEN deal_stage = 'CLOSED_WON' THEN sales_amount_usd ELSE 0 END), 0) as value
+        SELECT COALESCE(SUM(total_revenue), 0) as value
         FROM fact_sales
+        WHERE deal_stage = 'Won'
         """
         result = conn.execute(revenue_query).fetchall()
         kpis['total_revenue'] = result[0][0] if result else 0
         
-        # Active Customers
+        # Active Customers (unique accounts with closed deals)
         customers_query = """
-        SELECT COALESCE(COUNT(DISTINCT customer_key), 0) as value
+        SELECT COALESCE(COUNT(DISTINCT account), 0) as value
         FROM fact_sales
-        WHERE deal_stage = 'CLOSED_WON'
+        WHERE deal_stage = 'Won' AND account != 'Unknown'
         """
         result = conn.execute(customers_query).fetchall()
         kpis['active_customers'] = int(result[0][0]) if result else 0
         
-        # Average Deal Size
+        # Average Deal Size (pre-calculated in fact_sales)
         deal_query = """
-        SELECT COALESCE(AVG(sales_amount_usd), 0) as value
+        SELECT COALESCE(AVG(avg_deal_size), 0) as value
         FROM fact_sales
-        WHERE deal_stage = 'CLOSED_WON' AND sales_amount_usd > 0
+        WHERE deal_stage = 'Won' AND avg_deal_size > 0
         """
         result = conn.execute(deal_query).fetchall()
         kpis['avg_deal_size'] = result[0][0] if result else 0
@@ -225,9 +233,28 @@ def get_executive_kpis(conn):
         result = conn.execute(tickets_query).fetchall()
         kpis['total_tickets'] = int(result[0][0]) if result else 0
         
-        # Churn Rate (placeholder - implement with business definition)
-        kpis['churn_rate'] = 0.15  # Default placeholder
-        
+        # Churn Rate — share of revenue-generating customers classified High/Medium
+        # Risk by kpi_customer_churn_risk (inactive or low-satisfaction + high ticket volume)
+        churn_query = """
+        SELECT
+            COALESCE(COUNT(CASE WHEN churn_risk_level IN ('High Risk', 'Medium Risk') THEN 1 END), 0) AS at_risk,
+            COALESCE(COUNT(*), 0) AS total
+        FROM kpi_customer_churn_risk
+        """
+        result = conn.execute(churn_query).fetchall()
+        at_risk, total = (result[0][0], result[0][1]) if result else (0, 0)
+        kpis['churn_rate'] = (at_risk / total) if total > 0 else 0
+
+        # Revenue MoM growth — latest month from the real revenue trend view
+        mom_query = """
+        SELECT mom_growth_pct
+        FROM kpi_revenue_trend_mom
+        ORDER BY month DESC
+        LIMIT 1
+        """
+        result = conn.execute(mom_query).fetchall()
+        kpis['revenue_mom_growth_pct'] = result[0][0] if result and result[0][0] is not None else None
+
     except Exception as e:
         st.error(f"❌ Error calculating KPIs: {str(e)}")
     
@@ -238,34 +265,40 @@ def get_executive_kpis(conn):
 # CHART CREATION FUNCTIONS
 # ============================================================================
 
-def create_monthly_revenue_chart(conn):
-    """Create monthly revenue trend with Plotly"""
+def create_monthly_revenue_chart(conn, date_cutoff=None):
+    """Create monthly revenue trend (actuals vs prior month) with MoM growth annotations"""
     try:
-        # Simplified query for current month
-        simple_query = """
-        SELECT 'Current Month' as period, COALESCE(SUM(sales_amount_usd), 0) as revenue
-        FROM fact_sales WHERE deal_stage = 'CLOSED_WON'
-        """
-        
-        df = execute_query(simple_query, conn)
-        
-        if not df.empty and df['revenue'].sum() > 0:
+        query = "SELECT * FROM kpi_revenue_trend_mom"
+        if date_cutoff:
+            query += f" WHERE month >= DATE '{date_cutoff}'"
+        query += " ORDER BY month"
+
+        df = execute_query(query)
+
+        if not df.empty:
             fig = go.Figure()
-            fig.add_trace(go.Indicator(
-                mode="number+gauge",
-                value=df['revenue'].iloc[0],
-                title={'text': "Monthly Revenue"},
-                gauge={
-                    'axis': {'range': [0, max(df['revenue'].iloc[0] * 1.5, 1)]},
-                    'bar': {'color': "#1f77b4"},
-                    'steps': [
-                        {'range': [0, df['revenue'].iloc[0] * 0.5], 'color': "#e7e7e7"},
-                        {'range': [df['revenue'].iloc[0] * 0.5, df['revenue'].iloc[0] * 1.0], 'color': "#d4e6f1"}
-                    ]
-                },
-                number={'prefix': "$", 'font': {'size': 24}}
+            fig.add_trace(go.Scatter(
+                x=df['month_label'], y=df['revenue'],
+                mode='lines+markers+text',
+                name='Revenue',
+                line=dict(color='#1f77b4', width=3),
+                text=[f"{v:+.1f}%" if pd.notna(v) else "" for v in df['mom_growth_pct']],
+                textposition='top center'
             ))
-            fig.update_layout(height=400, margin=dict(l=0, r=0, t=50, b=0))
+            fig.add_trace(go.Scatter(
+                x=df['month_label'], y=df['prior_month_revenue'],
+                mode='lines',
+                name='Prior Month',
+                line=dict(color='#999999', width=2, dash='dash')
+            ))
+            fig.update_layout(
+                title="Monthly Revenue — Actuals vs Prior Month",
+                xaxis_title="Month", yaxis_title="Revenue ($)",
+                height=400,
+                plot_bgcolor='rgba(240, 242, 246, 0.5)',
+                paper_bgcolor='white',
+                hovermode='x unified'
+            )
             return fig
         return None
     except Exception as e:
@@ -273,32 +306,32 @@ def create_monthly_revenue_chart(conn):
         return None
 
 def create_revenue_by_tier_chart(conn):
-    """Create revenue by customer tier"""
+    """Create revenue by customer tier - using aggregated fact_sales"""
     try:
         query = """
         SELECT 
-            dc.customer_tier,
-            SUM(CASE WHEN fs.deal_stage = 'CLOSED_WON' THEN fs.sales_amount_usd ELSE 0 END) as tier_revenue,
-            COUNT(DISTINCT fs.customer_key) as customer_count
-        FROM fact_sales fs
-        LEFT JOIN dim_customer dc ON fs.customer_key = dc.customer_key
-        WHERE dc.customer_tier IS NOT NULL
-        GROUP BY dc.customer_tier
-        ORDER BY tier_revenue DESC
+            account as customer,
+            total_revenue,
+            total_deals,
+            avg_deal_size
+        FROM fact_sales
+        WHERE deal_stage = 'Won' AND account != 'Unknown'
+        ORDER BY total_revenue DESC
+        LIMIT 10
         """
         
-        df = execute_query(query, conn)
+        df = execute_query(query)
         
         if not df.empty:
             fig = px.bar(
                 df,
-                x='customer_tier',
-                y='tier_revenue',
-                title='Revenue by Customer Tier',
-                labels={'customer_tier': 'Tier', 'tier_revenue': 'Revenue ($)'},
-                color='tier_revenue',
+                x='customer',
+                y='total_revenue',
+                title='Top Customers by Revenue',
+                labels={'customer': 'Customer', 'total_revenue': 'Revenue ($)'},
+                color='total_revenue',
                 color_continuous_scale='Blues',
-                hover_data={'customer_count': True, 'tier_revenue': ':.0f'},
+                hover_data={'total_deals': True, 'avg_deal_size': ':.0f'},
                 height=400
             )
             fig.update_layout(
@@ -313,32 +346,33 @@ def create_revenue_by_tier_chart(conn):
         st.warning(f"Error creating tier chart: {str(e)}")
         return None
 
-def create_revenue_by_product_chart(conn):
+def create_revenue_by_product_chart(conn, product_filter=None):
     """Create revenue by product category"""
     try:
         query = """
-        SELECT 
-            dp.product_category as category,
-            SUM(CASE WHEN fs.deal_stage = 'CLOSED_WON' THEN fs.sales_amount_usd ELSE 0 END) as product_revenue,
-            COUNT(DISTINCT fs.opportunity_id) as deal_count
-        FROM fact_sales fs
-        LEFT JOIN dim_product dp ON fs.product_key = dp.product_key
-        WHERE dp.product_category IS NOT NULL
-        GROUP BY dp.product_category
-        ORDER BY product_revenue DESC
-        LIMIT 10
+        SELECT
+            product,
+            SUM(total_revenue) as product_revenue,
+            SUM(total_deals) as deal_count,
+            AVG(avg_deal_size) as avg_deal_size
+        FROM fact_sales
+        WHERE deal_stage = 'Won' AND product != 'Unknown'
         """
-        
-        df = execute_query(query, conn)
+        if product_filter:
+            in_list = ", ".join(f"'{p}'" for p in product_filter)
+            query += f" AND product IN ({in_list})"
+        query += " GROUP BY product ORDER BY product_revenue DESC LIMIT 10"
+
+        df = execute_query(query)
         
         if not df.empty:
             fig = px.bar(
                 df.sort_values('product_revenue'),
                 x='product_revenue',
-                y='category',
+                y='product',
                 orientation='h',
                 title='Top Product Categories by Revenue',
-                labels={'category': 'Product', 'product_revenue': 'Revenue ($)'},
+                labels={'product': 'Product', 'product_revenue': 'Revenue ($)'},
                 color='product_revenue',
                 color_continuous_scale='Greens',
                 height=400
@@ -354,24 +388,24 @@ def create_revenue_by_product_chart(conn):
         st.warning(f"Error creating product chart: {str(e)}")
         return None
 
-def create_customer_ltv_chart(conn):
-    """Create top customers by lifetime value"""
+def create_customer_ltv_chart(conn, segment_filter=None):
+    """Create top customers by lifetime value (dim_customer_analytics — combines pipeline + billing revenue)"""
     try:
         query = """
-        SELECT 
-            dc.customer_name,
-            COUNT(DISTINCT fs.opportunity_id) as deal_count,
-            SUM(CASE WHEN fs.deal_stage = 'CLOSED_WON' THEN fs.sales_amount_usd ELSE 0 END) as customer_ltv
-        FROM fact_sales fs
-        LEFT JOIN dim_customer dc ON fs.customer_key = dc.customer_key
-        WHERE dc.customer_name IS NOT NULL
-        GROUP BY fs.customer_key, dc.customer_name
-        ORDER BY customer_ltv DESC
-        LIMIT 10
+        SELECT
+            customer_account as customer_name,
+            total_deals as deal_count,
+            total_customer_revenue as customer_ltv
+        FROM dim_customer_analytics
+        WHERE total_customer_revenue > 0
         """
-        
-        df = execute_query(query, conn)
-        
+        if segment_filter:
+            in_list = ", ".join(f"'{s}'" for s in segment_filter)
+            query += f" AND customer_tier IN ({in_list})"
+        query += " ORDER BY customer_ltv DESC LIMIT 10"
+
+        df = execute_query(query)
+
         if not df.empty:
             fig = px.bar(
                 df.sort_values('customer_ltv'),
@@ -396,27 +430,29 @@ def create_customer_ltv_chart(conn):
         st.warning(f"Error creating LTV chart: {str(e)}")
         return None
 
-def create_customer_segmentation_pie(conn):
-    """Create customer segmentation by tier"""
+def create_customer_segmentation_pie(conn, segment_filter=None):
+    """Create customer segmentation by tier (dim_customer_analytics)"""
     try:
         query = """
-        SELECT 
-            dc.customer_tier,
-            COUNT(DISTINCT fs.customer_key) as customer_count
-        FROM fact_sales fs
-        LEFT JOIN dim_customer dc ON fs.customer_key = dc.customer_key
-        WHERE fs.deal_stage = 'CLOSED_WON' AND dc.customer_tier IS NOT NULL
-        GROUP BY dc.customer_tier
+        SELECT
+            customer_tier AS segment,
+            COUNT(DISTINCT customer_account) AS customer_count
+        FROM dim_customer_analytics
+        WHERE total_customer_revenue > 0
         """
-        
-        df = execute_query(query, conn)
-        
+        if segment_filter:
+            in_list = ", ".join(f"'{s}'" for s in segment_filter)
+            query += f" AND customer_tier IN ({in_list})"
+        query += " GROUP BY customer_tier"
+
+        df = execute_query(query)
+
         if not df.empty:
             fig = px.pie(
                 df,
                 values='customer_count',
-                names='customer_tier',
-                title='Customer Distribution by Tier',
+                names='segment',
+                title='Customer Segmentation by Tier',
                 hole=0.3,
                 height=400,
                 color_discrete_sequence=['#1f77b4', '#ff7f0e', '#2ca02c', '#d62728']
@@ -431,24 +467,30 @@ def create_customer_segmentation_pie(conn):
         st.warning(f"Error creating segmentation chart: {str(e)}")
         return None
 
-def create_support_status_chart(conn):
+def create_support_status_chart(conn, priority_filter=None):
     """Create support ticket status distribution"""
     try:
         query = """
-        SELECT 
-            'Open' as status,
-            COUNT(CASE WHEN ticket_status = 'OPEN' THEN 1 END) as count
+        SELECT
+            SUM(open_tickets) as open_count,
+            SUM(resolved_tickets) as resolved_count
         FROM fact_support
-        UNION ALL
-        SELECT 
-            'Resolved' as status,
-            COUNT(CASE WHEN ticket_status = 'RESOLVED' THEN 1 END) as count
-        FROM fact_support
+        WHERE 1=1
         """
-        
-        df = execute_query(query, conn)
-        
-        if not df.empty and df['count'].sum() > 0:
+        if priority_filter:
+            in_list = ", ".join(f"'{p}'" for p in priority_filter)
+            query += f" AND ticket_priority IN ({in_list})"
+
+        result = conn.execute(query).fetchall()
+        if result and (result[0][0] or result[0][1]):
+            open_count = result[0][0] or 0
+            resolved_count = result[0][1] or 0
+            
+            df = pd.DataFrame({
+                'status': ['Open', 'Resolved'],
+                'count': [open_count, resolved_count]
+            })
+            
             fig = px.pie(
                 df,
                 values='count',
@@ -467,28 +509,26 @@ def create_support_status_chart(conn):
         st.warning(f"Error creating status chart: {str(e)}")
         return None
 
-def create_support_priority_chart(conn):
-    """Create support ticket priority distribution"""
+def create_support_priority_chart(conn, priority_filter=None):
+    """Create support ticket priority distribution from real ticket_priority breakdown"""
     try:
         query = """
-        SELECT 
-            COALESCE(ticket_priority, 'UNKNOWN') as priority,
-            COUNT(*) as ticket_count
+        SELECT
+            ticket_priority AS priority,
+            SUM(total_tickets) AS ticket_count
         FROM fact_support
-        WHERE ticket_priority IS NOT NULL
-        GROUP BY ticket_priority
-        ORDER BY ticket_count DESC
+        WHERE ticket_priority != 'Unknown'
         """
-        
-        df = execute_query(query, conn)
-        
+        if priority_filter:
+            in_list = ", ".join(f"'{p}'" for p in priority_filter)
+            query += f" AND ticket_priority IN ({in_list})"
+        query += " GROUP BY ticket_priority"
+
+        df = execute_query(query)
+
         if not df.empty:
-            priority_order = {'CRITICAL': 0, 'HIGH': 1, 'MEDIUM': 2, 'LOW': 3}
-            df['priority_sort'] = df['priority'].map(lambda x: priority_order.get(x, 99))
-            df = df.sort_values('priority_sort')
-            
-            colors = {'CRITICAL': '#d62728', 'HIGH': '#ff7f0e', 'MEDIUM': '#ffbb78', 'LOW': '#98df8a'}
-            
+            colors = {'Critical': '#d62728', 'High': '#ff7f0e', 'Medium': '#ffbb78', 'Low': '#98df8a'}
+
             fig = px.bar(
                 df,
                 x='priority',
@@ -497,6 +537,7 @@ def create_support_priority_chart(conn):
                 labels={'priority': 'Priority', 'ticket_count': 'Count'},
                 color='priority',
                 color_discrete_map=colors,
+                category_orders={'priority': ['Critical', 'High', 'Medium', 'Low']},
                 height=400
             )
             fig.update_layout(
@@ -511,51 +552,50 @@ def create_support_priority_chart(conn):
         st.warning(f"Error creating priority chart: {str(e)}")
         return None
 
-def create_satisfaction_by_tier_chart(conn):
-    """Create satisfaction analysis by customer tier"""
+def create_satisfaction_by_tier_chart(conn, priority_filter=None):
+    """Create satisfaction and support metrics"""
     try:
         query = """
-        SELECT 
-            dc.customer_tier,
-            AVG(fs.avg_customer_satisfaction) as avg_satisfaction,
-            SUM(fs.total_tickets) as ticket_count,
-            SUM(CASE WHEN fs.ticket_status = 'Open' THEN fs.open_tickets ELSE 0 END) as open_tickets
-        FROM fact_support fs
-        LEFT JOIN dim_customer dc ON fs.customer_key = dc.customer_key
-        WHERE fs.avg_customer_satisfaction > 0 AND dc.customer_tier IS NOT NULL
-        GROUP BY dc.customer_tier
+        SELECT
+            SUM(total_tickets) as total_tickets,
+            SUM(open_tickets) as open_tickets,
+            SUM(resolved_tickets) as resolved_tickets,
+            AVG(avg_customer_satisfaction) as avg_satisfaction
+        FROM fact_support
+        WHERE 1=1
         """
+        if priority_filter:
+            in_list = ", ".join(f"'{p}'" for p in priority_filter)
+            query += f" AND ticket_priority IN ({in_list})"
+
+        result = conn.execute(query).fetchall()
         
-        df = execute_query(query, conn)
-        
-        if not df.empty:
-            fig = go.Figure()
+        if result and result[0][3]:  # Check if avg_satisfaction exists
+            total_tickets = result[0][0] or 0
+            open_tickets = result[0][1] or 0
+            resolved_tickets = result[0][2] or 0
+            avg_satisfaction = result[0][3] or 0
             
-            fig.add_trace(go.Bar(
-                x=df['customer_tier'],
-                y=df['avg_satisfaction'],
-                name='Avg Satisfaction',
-                marker_color='#1f77b4',
-                yaxis='y1'
-            ))
+            df = pd.DataFrame({
+                'metric': ['Total Tickets', 'Open', 'Resolved', 'Avg Satisfaction'],
+                'value': [total_tickets, open_tickets, resolved_tickets, avg_satisfaction * 100]
+            })
             
-            fig.add_trace(go.Scatter(
-                x=df['customer_tier'],
-                y=df['open_tickets'],
-                name='Open Tickets',
-                marker_color='#d62728',
-                yaxis='y2'
-            ))
-            
+            fig = px.bar(
+                df,
+                x='metric',
+                y='value',
+                title='Support Operations Summary',
+                labels={'metric': 'Metric', 'value': 'Count / Score'},
+                color='value',
+                color_continuous_scale='Reds',
+                height=400
+            )
             fig.update_layout(
-                title='Support Metrics by Customer Tier',
-                xaxes_title='Customer Tier',
-                yaxis=dict(title='Avg Satisfaction (1-5)', side='left'),
-                yaxis2=dict(title='Open Tickets', overlaying='y', side='right'),
                 hovermode='x unified',
                 plot_bgcolor='rgba(240, 242, 246, 0.5)',
                 paper_bgcolor='white',
-                height=400
+                showlegend=False
             )
             return fig
         return None
@@ -563,38 +603,43 @@ def create_satisfaction_by_tier_chart(conn):
         st.warning(f"Error creating satisfaction chart: {str(e)}")
         return None
 
-def create_pipeline_by_stage_chart(conn):
-    """Create pipeline analysis by deal stage"""
+def create_pipeline_by_stage_chart(conn, product_filter=None):
+    """Create pipeline funnel analysis by deal stage (all stages — Won/Lost/Engaging/Prospecting).
+    Sourced from stg_pipeline directly, since fact_sales only retains closed-value (Won) rows."""
     try:
         query = """
-        SELECT 
-            COALESCE(deal_stage, 'UNKNOWN') as stage,
-            COUNT(*) as opportunity_count,
-            SUM(forecasted_revenue_usd) as forecasted_value,
-            AVG(deal_probability) as avg_probability
-        FROM fact_sales
+        SELECT
+            deal_stage,
+            COUNT(DISTINCT opportunity_id) as opportunity_count,
+            COALESCE(SUM(CASE WHEN deal_stage = 'Won' THEN close_value ELSE 0 END), 0) as stage_revenue,
+            COALESCE(AVG(CASE WHEN deal_stage = 'Won' THEN close_value END), 0) as avg_size
+        FROM stg_pipeline
         WHERE deal_stage IS NOT NULL
-        GROUP BY deal_stage
-        ORDER BY forecasted_value DESC
         """
-        
-        df = execute_query(query, conn)
-        
+        if product_filter:
+            in_list = ", ".join(f"'{p}'" for p in product_filter)
+            query += f" AND product IN ({in_list})"
+        query += " GROUP BY deal_stage ORDER BY opportunity_count DESC"
+
+        df = execute_query(query)
+
         if not df.empty:
             fig = px.bar(
                 df,
-                x='stage',
-                y='forecasted_value',
-                title='Sales Pipeline by Stage',
-                labels={'stage': 'Deal Stage', 'forecasted_value': 'Forecasted Value ($)', 'opportunity_count': 'Opportunities'},
-                color='avg_probability',
-                color_continuous_scale='RdYlGn',
-                hover_data={'opportunity_count': True, 'avg_probability': ':.1%'},
+                x='deal_stage',
+                y='opportunity_count',
+                title='Sales Pipeline Funnel by Stage',
+                labels={'deal_stage': 'Deal Stage', 'opportunity_count': 'Opportunities', 'stage_revenue': 'Won Revenue ($)'},
+                color='opportunity_count',
+                color_continuous_scale='Blues',
+                hover_data={'stage_revenue': ':.0f', 'avg_size': ':.0f'},
                 height=400
             )
             fig.update_layout(
+                hovermode='x unified',
                 plot_bgcolor='rgba(240, 242, 246, 0.5)',
-                paper_bgcolor='white'
+                paper_bgcolor='white',
+                showlegend=False
             )
             return fig
         return None
@@ -602,83 +647,154 @@ def create_pipeline_by_stage_chart(conn):
         st.warning(f"Error creating pipeline chart: {str(e)}")
         return None
 
+def create_cohort_retention_heatmap(conn):
+    """Create cohort retention heatmap (first-purchase-month cohorts, from kpi_cohort_retention)"""
+    try:
+        df = execute_query("SELECT * FROM kpi_cohort_retention")
+
+        if df.empty:
+            return None
+
+        pivot = df.pivot_table(
+            index='cohort_month', columns='month_number',
+            values='retention_pct', aggfunc='first'
+        )
+        pivot.index = pivot.index.astype(str).str[:7]
+        pivot = pivot.fillna(0)
+
+        fig = px.imshow(
+            pivot,
+            color_continuous_scale='RdYlGn',
+            zmin=0, zmax=100,
+            title='Cohort Retention Heatmap — % of First-Purchase Cohort Still Active by Month',
+            labels=dict(x='Months Since First Purchase', y='Cohort (First Purchase Month)', color='Retention %'),
+            aspect='auto',
+            text_auto='.0f'
+        )
+        fig.update_layout(height=450, paper_bgcolor='white')
+        return fig
+    except Exception as e:
+        st.warning(f"Error creating cohort heatmap: {str(e)}")
+        return None
+
 # ============================================================================
 # SIDEBAR FILTERS
 # ============================================================================
 
-def setup_sidebar_filters():
-    """Setup sidebar with dashboard filters"""
+def get_filter_options(conn):
+    """Pull real distinct filter values from the database (never hardcode fake options)"""
+    options = {'segments': [], 'products': [], 'priorities': [], 'max_order_date': None}
+    try:
+        options['segments'] = execute_query(
+            "SELECT DISTINCT customer_tier FROM dim_customer_analytics "
+            "WHERE customer_tier IS NOT NULL ORDER BY 1"
+        )['customer_tier'].tolist()
+        options['products'] = execute_query(
+            "SELECT DISTINCT product FROM fact_sales "
+            "WHERE product IS NOT NULL AND product != 'Unknown' ORDER BY 1"
+        )['product'].tolist()
+        options['priorities'] = execute_query(
+            "SELECT DISTINCT ticket_priority FROM fact_support "
+            "WHERE ticket_priority IS NOT NULL AND ticket_priority != 'Unknown' ORDER BY 1"
+        )['ticket_priority'].tolist()
+        max_date_df = execute_query("SELECT MAX(order_date) AS max_date FROM stg_billing")
+        if not max_date_df.empty:
+            options['max_order_date'] = max_date_df['max_date'].iloc[0]
+    except Exception as e:
+        st.warning(f"Could not load filter options: {str(e)}")
+    return options
+
+
+def setup_sidebar_filters(conn):
+    """Setup sidebar with dashboard filters, populated from real distinct DB values"""
+    filter_options = get_filter_options(conn)
+
     with st.sidebar:
         st.markdown("## 🎛️ Dashboard Controls")
         st.divider()
-        
-        # Date Range Filter
+
+        # Date Range Filter — anchored to the latest transaction date in the data
+        # (not today's date, since this is a historical dataset)
         st.subheader("📅 Date Range")
         date_range = st.radio(
             "Select time period:",
             options=['Last 30 Days', 'Last 90 Days', 'Last 6 Months', 'Year to Date', 'All Time'],
             index=4,
-            label_visibility="collapsed"
+            label_visibility="collapsed",
+            help="Applies to the revenue trend and cohort retention views (the only views with per-transaction dates)."
         )
-        
+
         st.divider()
-        
+
         # Customer Segment Filter
         st.subheader("👥 Customer Segment")
         segment_filter = st.multiselect(
             "Filter by tier:",
-            options=['Enterprise', 'Mid-Market', 'SMB', 'Startup'],
-            default=['Enterprise', 'Mid-Market', 'SMB', 'Startup'],
+            options=filter_options['segments'],
+            default=filter_options['segments'],
             label_visibility="collapsed"
         )
-        
+
         st.divider()
-        
+
         # Product Filter
         st.subheader("📦 Product")
         product_filter = st.multiselect(
             "Filter by product:",
-            options=['Support Services', 'Premium Support', 'Analytics', 'Integration'],
-            default=['Support Services', 'Premium Support', 'Analytics', 'Integration'],
+            options=filter_options['products'],
+            default=filter_options['products'],
             label_visibility="collapsed"
         )
-        
+
         st.divider()
-        
+
         # Support Priority Filter
         st.subheader("🎯 Support Priority")
         priority_filter = st.multiselect(
             "Filter by priority:",
-            options=['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'],
-            default=['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'],
+            options=filter_options['priorities'],
+            default=filter_options['priorities'],
             label_visibility="collapsed"
         )
-        
+
         st.divider()
-        
+
         # Dashboard Info
         st.subheader("ℹ️ About")
         st.info("""
         **BI Layer Executive Dashboard**
-        
+
         Real-time business intelligence platform providing insights across:
         - 📊 Revenue & Sales Performance
         - 👥 Customer Analytics & Segmentation
         - 🎫 Support Operations
         - 💰 Unit Economics
-        
-        **Data Source:** DuckDB Analytics Layer  
+
+        **Data Source:** DuckDB Analytics Layer
         **Last Updated:** Real-time
         """)
-        
+
         # Refresh button
         st.divider()
         if st.button("🔄 Refresh Dashboard", use_container_width=True):
             st.cache_data.clear()
             st.rerun()
-        
+
+        date_cutoff = None
+        max_date = filter_options['max_order_date']
+        if max_date is not None:
+            if date_range == 'Last 30 Days':
+                date_cutoff = (max_date - timedelta(days=30)).strftime('%Y-%m-%d')
+            elif date_range == 'Last 90 Days':
+                date_cutoff = (max_date - timedelta(days=90)).strftime('%Y-%m-%d')
+            elif date_range == 'Last 6 Months':
+                date_cutoff = (max_date - timedelta(days=182)).strftime('%Y-%m-%d')
+            elif date_range == 'Year to Date':
+                date_cutoff = max_date.replace(month=1, day=1).strftime('%Y-%m-%d')
+
         return {
             'date_range': date_range,
+            'date_cutoff': date_cutoff,
             'segments': segment_filter,
             'products': product_filter,
             'priorities': priority_filter
@@ -699,9 +815,9 @@ def show_sql_explorer(conn):
     with col1:
         sql_query = st.text_area(
             "SQL Query",
-            value="SELECT * FROM fact_sales LIMIT 10",
+            value="SELECT * FROM kpi_revenue_trend_mom ORDER BY month DESC LIMIT 10",
             height=150,
-            placeholder="SELECT * FROM fact_sales LIMIT 10",
+            placeholder="SELECT * FROM kpi_revenue_trend_mom ORDER BY month DESC LIMIT 10",
             label_visibility="collapsed"
         )
     
@@ -712,7 +828,7 @@ def show_sql_explorer(conn):
     
     if execute_button and sql_query.strip():
         try:
-            result = execute_query(sql_query, conn)
+            result = run_user_query(sql_query)
             
             if not result.empty:
                 st.success(f"✓ Query executed successfully ({len(result)} rows)")
@@ -732,6 +848,14 @@ def show_sql_explorer(conn):
         except Exception as e:
             st.error(f"❌ Query error: {str(e)}")
 
+    st.caption(
+        "Key tables/views: raw_accounts · raw_pipeline · raw_billing · raw_support · "
+        "stg_accounts · stg_pipeline · stg_billing · stg_support · "
+        "fact_sales · fact_support · dim_customer_analytics · "
+        "kpi_revenue_trend_mom · kpi_cohort_retention · kpi_customer_churn_risk · "
+        "kpi_customer_top_customers_ltv · kpi_support_priority_distribution · +20 more kpi_* views"
+    )
+
 # ============================================================================
 # MAIN DASHBOARD APPLICATION
 # ============================================================================
@@ -743,7 +867,7 @@ def main():
     conn = get_duckdb_connection()
     
     # Setup sidebar and get filters
-    filters = setup_sidebar_filters()
+    filters = setup_sidebar_filters(conn)
     
     # Main header
     st.markdown('<div class="header-title">📊 BI Layer Executive Dashboard</div>', unsafe_allow_html=True)
@@ -756,58 +880,58 @@ def main():
     st.markdown('<div class="section-header">📈 Executive KPIs</div>', unsafe_allow_html=True)
     
     kpis = get_executive_kpis(conn)
-    
+
+    revenue_delta = (
+        f"{kpis['revenue_mom_growth_pct']:+.1f}% MoM"
+        if kpis['revenue_mom_growth_pct'] is not None else None
+    )
+
     # Create responsive KPI grid
     kpi_col1, kpi_col2, kpi_col3 = st.columns(3)
-    
+
     with kpi_col1:
         st.metric(
             "💰 Total Revenue",
             f"${kpis['total_revenue']:,.0f}",
-            delta="↑ 12.5%" if kpis['total_revenue'] > 0 else None,
-            help="Total revenue from closed deals"
+            delta=revenue_delta,
+            help="Total revenue from closed (Won) deals. Delta is real month-over-month billing revenue growth from kpi_revenue_trend_mom."
         )
-    
+
     with kpi_col2:
         st.metric(
             "👥 Active Customers",
             f"{kpis['active_customers']:,.0f}",
-            delta="↑ 8.2%" if kpis['active_customers'] > 0 else None,
-            help="Number of unique customers with closed deals"
+            help="Number of unique customers with closed (Won) deals"
         )
-    
+
     with kpi_col3:
         st.metric(
             "💵 Avg Deal Size",
             f"${kpis['avg_deal_size']:,.0f}",
-            delta="↑ 5.3%" if kpis['avg_deal_size'] > 0 else None,
-            help="Average value of closed deals"
+            help="Average value of closed (Won) deals"
         )
-    
+
     kpi_col4, kpi_col5, kpi_col6 = st.columns(3)
-    
+
     with kpi_col4:
         st.metric(
             "😊 Avg Satisfaction",
             f"{kpis['avg_satisfaction']:.2f}/5.0",
-            delta="↑ 2.1%" if kpis['avg_satisfaction'] > 0 else None,
             help="Average customer satisfaction score"
         )
-    
+
     with kpi_col5:
         st.metric(
             "🎫 Total Tickets",
             f"{kpis['total_tickets']:,.0f}",
-            delta="↑ 3.8%" if kpis['total_tickets'] > 0 else None,
             help="Total support tickets"
         )
-    
+
     with kpi_col6:
         st.metric(
-            "📊 Churn Rate",
+            "📊 At-Risk Customers",
             f"{kpis['churn_rate']:.1%}",
-            delta="↓ 0.5%" if kpis['churn_rate'] > 0 else None,
-            help="Customer churn rate"
+            help="Share of revenue-generating customers flagged High/Medium churn risk (kpi_customer_churn_risk: inactive or low-satisfaction + high ticket volume)"
         )
     
     st.divider()
@@ -829,58 +953,81 @@ def main():
     rev_col1, rev_col2, rev_col3 = st.columns([1.5, 1, 1])
     
     with rev_col1:
-        revenue_fig = create_monthly_revenue_chart(conn)
+        revenue_fig = create_monthly_revenue_chart(conn, date_cutoff=filters['date_cutoff'])
         if revenue_fig:
             st.plotly_chart(revenue_fig, use_container_width=True)
         else:
             st.info("📊 Revenue chart unavailable")
-    
+
     with rev_col2:
         tier_fig = create_revenue_by_tier_chart(conn)
         if tier_fig:
             st.plotly_chart(tier_fig, use_container_width=True)
         else:
             st.info("📊 Tier chart unavailable")
-    
+
     with rev_col3:
-        product_fig = create_revenue_by_product_chart(conn)
+        product_fig = create_revenue_by_product_chart(conn, product_filter=filters['products'])
         if product_fig:
             st.plotly_chart(product_fig, use_container_width=True)
         else:
             st.info("📊 Product chart unavailable")
-    
+
     st.divider()
-    
+
     # ========================================================================
     # SECTION 3: CUSTOMER ANALYTICS
     # ========================================================================
     st.markdown('<div class="section-header">👥 Customer Analytics</div>', unsafe_allow_html=True)
-    
+
     insight_col = st.columns(1)[0]
     with insight_col:
         st.markdown("""
         <div class="insight-box">
-        <b>📌 Insight:</b> Customer segmentation reveals tier distribution and value concentration. 
+        <b>📌 Insight:</b> Customer segmentation reveals tier distribution and value concentration.
         Focus retention efforts on high-value customers and expansion revenue opportunities within Mid-Market and Enterprise tiers.
         </div>
         """, unsafe_allow_html=True)
-    
+
     cust_col1, cust_col2 = st.columns(2)
-    
+
     with cust_col1:
-        seg_fig = create_customer_segmentation_pie(conn)
+        seg_fig = create_customer_segmentation_pie(conn, segment_filter=filters['segments'])
         if seg_fig:
             st.plotly_chart(seg_fig, use_container_width=True)
         else:
             st.info("📊 Segmentation chart unavailable")
-    
+
     with cust_col2:
-        ltv_fig = create_customer_ltv_chart(conn)
+        ltv_fig = create_customer_ltv_chart(conn, segment_filter=filters['segments'])
         if ltv_fig:
             st.plotly_chart(ltv_fig, use_container_width=True)
         else:
             st.info("📊 LTV chart unavailable")
-    
+
+    st.divider()
+
+    # ========================================================================
+    # SECTION 3b: COHORT RETENTION
+    # ========================================================================
+    st.markdown('<div class="section-header">📆 Cohort Retention</div>', unsafe_allow_html=True)
+
+    insight_col = st.columns(1)[0]
+    with insight_col:
+        st.markdown("""
+        <div class="insight-box">
+        <b>📌 Insight:</b> Each row is a cohort of customers grouped by their first purchase month.
+        Each column shows what percentage of that cohort was still transacting N months later —
+        a fast-fading heatmap signals weak repeat-purchase behavior worth investigating.
+        </div>
+        """, unsafe_allow_html=True)
+
+    cohort_fig = create_cohort_retention_heatmap(conn)
+    if cohort_fig:
+        st.plotly_chart(cohort_fig, use_container_width=True)
+    else:
+        st.info("📊 Cohort retention heatmap unavailable")
+
     st.divider()
     
     # ========================================================================
@@ -897,7 +1044,7 @@ def main():
         </div>
         """, unsafe_allow_html=True)
     
-    pipeline_fig = create_pipeline_by_stage_chart(conn)
+    pipeline_fig = create_pipeline_by_stage_chart(conn, product_filter=filters['products'])
     if pipeline_fig:
         st.plotly_chart(pipeline_fig, use_container_width=True)
     else:
@@ -922,22 +1069,22 @@ def main():
     sup_col1, sup_col2 = st.columns(2)
     
     with sup_col1:
-        status_fig = create_support_status_chart(conn)
+        status_fig = create_support_status_chart(conn, priority_filter=filters['priorities'])
         if status_fig:
             st.plotly_chart(status_fig, use_container_width=True)
         else:
             st.info("📊 Status chart unavailable")
-    
+
     with sup_col2:
-        priority_fig = create_support_priority_chart(conn)
+        priority_fig = create_support_priority_chart(conn, priority_filter=filters['priorities'])
         if priority_fig:
             st.plotly_chart(priority_fig, use_container_width=True)
         else:
             st.info("📊 Priority chart unavailable")
-    
+
     sup_col3 = st.columns(1)[0]
     with sup_col3:
-        satisfaction_fig = create_satisfaction_by_tier_chart(conn)
+        satisfaction_fig = create_satisfaction_by_tier_chart(conn, priority_filter=filters['priorities'])
         if satisfaction_fig:
             st.plotly_chart(satisfaction_fig, use_container_width=True)
         else:

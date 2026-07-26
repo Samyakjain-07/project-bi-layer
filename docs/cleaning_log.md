@@ -543,7 +543,7 @@ CREATE TABLE cleaning_audit (
 
 ### 8.1 Cleaning Logic Implemented
 
-**Notebook:** `notebooks/03_data_cleaning.ipynb`
+**Notebook:** `notebooks/02_data_cleaning.ipynb`
 
 | Section | Logic | Code |
 |---------|-------|------|

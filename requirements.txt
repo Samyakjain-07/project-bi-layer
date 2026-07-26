@@ -2,18 +2,15 @@
 # BI Layer Dashboard - Production Requirements
 # ============================================================================
 # Python 3.13+ required
-# Last Updated: June 1, 2026
+# Pinned to exact versions verified to install cleanly into a fresh venv
+# and run the full pipeline + dashboard with zero errors (2026-07-26)
+# Alphabetical; every entry is either imported directly (duckdb, numpy,
+# pandas, plotly, streamlit) or a hard transitive dependency pinned for
+# reproducibility (pyarrow, required by streamlit's dataframe serialization).
 
-# Core Dependencies
-streamlit>=1.28.0              # Web dashboard framework
-duckdb>=1.5.2                 # OLAP analytics database
-pandas>=2.0.0                 # Data manipulation & analysis
-numpy>=2.0.0                  # Numerical computing
-plotly>=6.0.0                 # Interactive visualizations
-
-# Environment & Configuration
-python-dotenv>=1.0.0          # Environment variable management
-
-# Optional: Performance & monitoring
-# watchdog>=3.0.0             # File system monitoring (optional)
-# pyarrow>=14.0.0             # Arrow format support (optional)
+duckdb==1.5.5                  # OLAP analytics database
+numpy==2.5.1                   # Numerical computing
+pandas==3.0.5                  # Data manipulation & analysis
+plotly==6.9.0                  # Interactive visualizations
+pyarrow==24.0.0                # Hard dependency of streamlit (dataframe serialization)
+streamlit==1.60.0              # Web dashboard framework

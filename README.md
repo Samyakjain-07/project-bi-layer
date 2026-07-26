@@ -1,15 +1,19 @@
 # BI Layer - Executive Analytics Dashboard
 
-[![Python](https://img.shields.io/badge/python-3.13-blue)](https://www.python.org/) [![DuckDB](https://img.shields.io/badge/duckdb-1.5.2-orange)](https://duckdb.org/) [![Streamlit](https://img.shields.io/badge/streamlit-1.57.0-red)](https://streamlit.io/)
+[![Python](https://img.shields.io/badge/python-3.13-blue)](https://www.python.org/) [![DuckDB](https://img.shields.io/badge/duckdb-1.5.5-orange)](https://duckdb.org/) [![Streamlit](https://img.shields.io/badge/streamlit-1.60.0-red)](https://streamlit.io/)
 
-A **production-grade business intelligence platform** built with Python, DuckDB, and Streamlit. This project demonstrates professional analytics engineering practices: data transformation via medallion architecture, complex SQL analytics, and an interactive executive dashboard.
+A **production-grade business intelligence platform** built with Python, DuckDB, and Streamlit. It unifies three siloed sources — CRM (accounts/pipeline), billing, and support tickets — into one DuckDB analytics layer with a documented SQL model (staging → fact/dimension → KPI views using window functions) and a self-serve dashboard with real sidebar filters and a live SQL explorer.
+
+## 🚀 Live Demo
+[Open Dashboard](https://YOUR-APP.streamlit.app) — replace with your Streamlit Cloud URL after deploying (see "Deployment Options" below).
 
 ## 🎯 Overview
 
 This BI Layer provides real-time insights into:
-- **Revenue Analytics**: Monthly trends, product performance, customer lifetime value, deal pipeline tracking
-- **Sales Performance**: Sales agent KPIs, deal stage distribution, average deal size analysis
-- **Customer Intelligence**: Segmentation (Enterprise/Mid-Market/SMB), lifetime value analysis, satisfaction metrics
+- **Revenue Analytics**: Real month-over-month revenue trend (LAG-based growth %), top customers, product performance
+- **Cohort Retention**: First-purchase-month cohorts, retention % by months-since-first-purchase (heatmap)
+- **Sales Pipeline**: Full funnel across all deal stages (Won / Lost / Engaging / Prospecting)
+- **Customer Intelligence**: Segmentation by real tier (Enterprise / Mid-Market / Prospect), lifetime value, churn risk
 - **Support Operations**: Ticket volume by priority/type, resolution rates, customer satisfaction tracking
 
 ## 🖼️ Screenshots (placeholders)
@@ -18,11 +22,11 @@ Add screenshots to `docs/` and reference them here for portfolio display. Exampl
 ![Dashboard - Executive KPIs](docs/screenshot_kpis.png)
 
 
-**Key Metrics:**
-- Total Revenue: **$10.49M** across 1,619 customers
-- Support Tickets Tracked: **8,469** with 99% average satisfaction
-- Database Objects: **26** SQL views and tables (4 staging → 2 fact → 1 dimension → 19 KPIs)
-- Interactive Visualizations: **15+** Plotly charts with real-time data
+**Key Metrics** (from the live database — regenerate with `python init_db.py` and re-check if source CSVs change):
+- Total Revenue: **$10,005,534** across 2,547 closed (Won) deals, 85 active customers
+- Support Tickets Tracked: **8,469**, average CSAT **3.00 / 5.0**
+- Database Objects: **36** SQL views and tables (4 raw → 4 staging → 2 fact → 1 dimension → 25 KPI views)
+- Interactive Visualizations: **16** Plotly charts across 6 dashboard sections, plus a live SQL explorer
 
 ## 🏗️ Architecture
 
@@ -34,17 +38,17 @@ Staging Layer (4 tables: stg_accounts, stg_pipeline, stg_billing, stg_support)
     ↓
 Fact & Dimension Tables (2 fact tables, 1 dimension table)
     ↓
-KPI Views (19 business metrics)
+KPI Views (25 business metrics — incl. LAG/RANK/ROW_NUMBER/DATE_TRUNC window functions)
     ↓
-Streamlit Dashboard (Executive interface)
+Streamlit Dashboard (Executive interface with real sidebar filters)
 ```
 
 ### Technology Stack
 - **Language**: Python 3.13
-- **Database**: DuckDB 1.5.2 (in-process, read-only connections for analytics)
-- **Data Processing**: Pandas 3.0.2
-- **Visualization**: Plotly 6.7.0 (interactive charts)
-- **Web Framework**: Streamlit 1.57.0 (dashboard interface)
+- **Database**: DuckDB 1.5.5 (in-process, read-only connections for analytics)
+- **Data Processing**: Pandas 3.0.5
+- **Visualization**: Plotly 6.9.0 (interactive charts)
+- **Web Framework**: Streamlit 1.60.0 (dashboard interface)
 - **Storage**: CSV (raw data) + DuckDB (analytics)
 
 ## 📁 Project Structure
@@ -71,11 +75,16 @@ project-bi-layer/
 ├── dashboard/                         # Streamlit application
 │   └── app.py                         # Main dashboard (run with: streamlit run dashboard/app.py)
 │
-├── notebooks/                         # Jupyter notebooks
-│   └── data_profiling.ipynb           # Data exploration and validation
+├── notebooks/                         # Jupyter notebooks, in pipeline order
+│   ├── 01_data_profiling.ipynb        # Data exploration and validation
+│   ├── 02_data_cleaning.ipynb         # Cleaning transformations
+│   └── 03_eda_analysis.ipynb          # Exploratory analysis / business questions
 │
-├── data/                              # Processed data artifacts (optional)
-└── docs/                              # Documentation and notes (optional)
+├── scripts/                           # Dev utilities
+│   ├── run_dashboard.ps1              # Windows launcher (creates .venv if missing, runs streamlit)
+│   └── verify_env.py                  # Environment/package sanity check
+│
+└── docs/                              # Documentation (architecture, deployment, ERD, etc.)
 ```
 
 ## 🚀 Quick Start
@@ -86,52 +95,50 @@ pip install -r requirements.txt
 ```
 
 ### 2. Verify Database
-Ensure `project.duckdb` exists in the project root with analytics tables:
+If `project.duckdb` is missing or you changed the source CSVs, rebuild it (rebuilds all raw/staging/fact/KPI objects from `raw/*.csv` via `sql/staging.sql` + `sql/analytics.sql`):
 ```bash
-python -c "import duckdb; conn = duckdb.connect('project.duckdb', read_only=True); print(conn.execute('SELECT COUNT(*) as num_objects FROM duckdb_tables() WHERE table_schema = \"main\"').fetchall())"
+python init_db.py
 ```
 
-Expected: **26 tables/views** created (4 staging + 2 fact + 1 dimension + 19 KPI)
+Then confirm the object count (36 tables/views: 4 raw + 4 staging + 2 fact + 1 dimension + 25 KPI):
+```bash
+python -c "import duckdb; conn = duckdb.connect('project.duckdb', read_only=True); print(len(conn.execute(\"SELECT table_name FROM information_schema.tables WHERE table_schema = 'main'\").fetchall()))"
+```
 
 ### 3. Run the Dashboard
 ```bash
 streamlit run dashboard/app.py
 ```
 
-The dashboard opens at `http://localhost:8501` with:
-- **Executive KPIs**: 6 key metrics (revenue, deals, customers, tickets, satisfaction)
-- **Revenue Analytics**: Monthly trends, top customers, product performance
-- **Sales Analytics**: Sales agent performance, deal stage distribution
-- **Customer Analytics**: Segmentation, lifetime value, retention
-- **Support Analytics**: Ticket status, priority, satisfaction metrics
+The dashboard opens at `http://localhost:8501` with 6 sections plus a sidebar of real, data-driven filters (Date Range, Customer Segment, Product, Support Priority):
 
 ## 📊 Dashboard Features
 
-### Executive KPI Section
-- Total Revenue (with monthly delta)
-- Total Deals (with delta)
-- Average Deal Size
-- Total Customers
-- Total Support Tickets
-- Average Customer Satisfaction
+### 1. Executive KPIs
+Total Revenue (with real MoM delta), Active Customers, Avg Deal Size, Avg Satisfaction, Total Tickets, At-Risk Customers (from `kpi_customer_churn_risk`).
 
-### Revenue Analytics
-- **Monthly Revenue Trend** (line chart): 24-month historical + projections
-- **Deal Stage Distribution** (pie): Pipeline breakdown by stage (Lead, Proposal, Negotiation, Closed)
-- **Revenue by Product** (bar): Product category performance
-- **Top Customers** (horizontal bar): Top 10 customers by lifetime value
+### 2. Revenue Analytics
+- **Monthly Revenue — Actuals vs Prior Month** (line chart): real MRR-style trend from `kpi_revenue_trend_mom`, with `LAG()`-based MoM growth % annotated on each point
+- **Top Customers by Revenue** (bar): from `fact_sales`
+- **Top Product Categories by Revenue** (horizontal bar): from `fact_sales`, respects the Product filter
 
-### Sales Analytics
-- **Top Sales Agents** (horizontal bar): Agent performance by revenue
+### 3. Cohort Retention
+- **Cohort Retention Heatmap**: customers grouped by first-purchase month, retention % by months-since-first-purchase, from `kpi_cohort_retention` (`DATE_DIFF`/`DATE_TRUNC`)
 
-### Customer Analytics
-- **Customer Segmentation** (sunburst): Nested view by segment → tier → status
-- **Satisfaction vs Revenue** (scatter): Customer health positioning
+### 4. Customer Analytics
+- **Customer Segmentation by Tier** (donut): real tiers from `dim_customer_analytics.customer_tier`, respects the Customer Segment filter
+- **Top 10 Customers by Lifetime Value** (horizontal bar): combined pipeline + billing revenue, respects the Customer Segment filter
 
-### Support Analytics
-- **Open vs Closed Tickets** (pie): Ticket resolution status
-- **Priority Distribution** (bar): Critical/High/Medium/Low breakdown
-- **Ticket Types** (horizontal bar): Support request categories
+### 5. Sales Pipeline
+- **Sales Pipeline Funnel by Stage** (bar): all 4 real deal stages (Won / Lost / Engaging / Prospecting) from `stg_pipeline`, respects the Product filter
+
+### 6. Support Operations
+- **Ticket Status Distribution** (pie): Open vs Resolved
+- **Ticket Distribution by Priority** (bar): real Critical/High/Medium/Low breakdown, respects the Support Priority filter
+- **Support Operations Summary** (bar): ticket volume + satisfaction snapshot
+
+### SQL Query Explorer
+Free-form, read-only SQL against any table/view in the database, with CSV download and graceful error handling for invalid queries.
 
 ## 🔍 SQL Layer Details
 
@@ -140,20 +147,20 @@ Creates 4 dimensional tables from raw CSV:
 
 | Table | Source | Rows | Purpose |
 |-------|--------|------|---------|
-| `stg_accounts` | accounts.csv | 100 | Customer master data (account, sector, employees, revenue) |
-| `stg_pipeline` | sales_pipeline.csv | 3,456 | Sales opportunities (deal_stage, close_value, sales_agent) |
-| `stg_billing` | billing.csv | 5,432 | Transaction history (Order_Date, Total_Sales, Payment_Method) |
+| `stg_accounts` | accounts.csv | 85 | Customer master data (account, sector, employees, revenue) |
+| `stg_pipeline` | sales_pipeline.csv | 8,800 | Sales opportunities (deal_stage, close_value, sales_agent) |
+| `stg_billing` | billing.csv | 2,000 | Transaction history (Order_Date, Total_Sales, Payment_Method) |
 | `stg_support` | support.csv | 8,469 | Support tickets (Ticket_Type, Status, Priority, Satisfaction) |
 
 ### Fact Tables (`sql/analytics.sql`)
 
-**fact_sales** (34 rows aggregated)
+**fact_sales** (2,547 rows aggregated — Won deals only; other stages have no `close_value`)
 ```sql
 Grouped by: account, product, sales_agent, deal_stage
 Metrics: total_revenue (SUM), total_deals (COUNT), avg_deal_size (ROUND(AVG))
 ```
 
-**fact_support** (48 rows aggregated)
+**fact_support** (60 rows aggregated)
 ```sql
 Grouped by: ticket_type, ticket_status, ticket_priority
 Metrics: total_tickets, resolved_tickets, open_tickets, avg_satisfaction_rating
@@ -161,19 +168,21 @@ Metrics: total_tickets, resolved_tickets, open_tickets, avg_satisfaction_rating
 
 ### Dimension Tables
 
-**dim_customer_analytics** (1,619 rows)
+**dim_customer_analytics** (9,556 rows; 1,619 with `total_customer_revenue > 0`)
 ```sql
 FULL OUTER JOIN across customer_pipeline, customer_billing, customer_support
 Columns: customer_account, customer_segment, customer_tier, total_revenue,
          pipeline_revenue, billing_revenue, purchase_count, support_tickets,
          customer_satisfaction_rating, customer_status
-Segments: Enterprise (LTV > $500K), Mid-Market ($50K-$500K), SMB ($10K-$50K), Prospect (< $10K)
+Tiers: Enterprise, Mid-Market, Prospect (assigned by a tier CTE in sql/analytics.sql)
 Status: Active, Inactive, Prospect
 ```
 
-### KPI Views (19 total)
+### KPI Views (25 total)
 
-**Revenue KPIs (7)**
+**Revenue KPIs (9)**
+- `kpi_revenue_trend_mom`: Real monthly revenue trend — `LAG()` MoM growth %, running `SUM() OVER (... ROWS UNBOUNDED PRECEDING)` cumulative revenue
+- `kpi_cohort_retention`: First-purchase cohort retention % by month number (`DATE_DIFF`, `DATE_TRUNC`)
 - `kpi_total_revenue`: Total across all customers
 - `kpi_customer_monthly_revenue_trend`: 24-month history with growth %
 - `kpi_customer_top_customers_ltv`: Top 10 by lifetime value
@@ -241,7 +250,7 @@ print(df)
 
 ### Option 3: Interactive Analysis
 ```bash
-jupyter notebook notebooks/data_profiling.ipynb
+jupyter notebook notebooks/01_data_profiling.ipynb
 ```
 
 ## 🔧 Configuration & Customization
@@ -281,10 +290,9 @@ def create_custom_chart(conn):
 | Metric | Value | Notes |
 |--------|-------|-------|
 | Dashboard Load Time | < 2 sec | With cached data |
-| Database Size | ~30 MB | All analytics objects |
-| Largest Table | fact_sales (34 rows) | Aggregated data |
+| Database Size | ~5 MB | All analytics objects |
+| Largest Table | dim_customer_analytics (9,556 rows) | Customer-grain dimension |
 | Query Performance | < 100 ms | Typical KPI query |
-| Concurrent Users | 5+ | Streamlit Enterprise tested |
 
 ## 🐛 Troubleshooting
 
@@ -338,17 +346,14 @@ with open('sql/analytics.sql') as f:
 
 ## 📚 Data Dictionary
 
-### Customer Tiers
-- **Enterprise**: Annual LTV > $500,000
-- **Mid-Market**: Annual LTV $50,000 - $500,000
-- **SMB**: Annual LTV $10,000 - $50,000
-- **Prospect**: Annual LTV < $10,000
+### Customer Tiers (real values in `dim_customer_analytics.customer_tier`)
+- **Enterprise**, **Mid-Market**, **Prospect** — assigned in the `dim_customer_analytics` CTE in `sql/analytics.sql`. (No "SMB" tier exists in this dataset.)
 
-### Deal Stages
-- **Lead**: Initial opportunity
-- **Proposal**: Quote sent
-- **Negotiation**: Terms discussion
-- **Closed**: Completed deal
+### Deal Stages (real values in `stg_pipeline.deal_stage`)
+- **Won**: Closed with recorded `close_value`
+- **Lost**: Closed with no revenue
+- **Engaging**: Actively worked, not yet closed
+- **Prospecting**: Early-stage, not yet closed
 
 ### Support Priorities
 - **Critical**: P1 issues affecting business
@@ -356,10 +361,10 @@ with open('sql/analytics.sql') as f:
 - **Medium**: P3 standard requests
 - **Low**: P4 informational
 
-### Customer Status
-- **Active**: Revenue in last 12 months
-- **Inactive**: No revenue in 12+ months
-- **Prospect**: No revenue yet
+### Customer Status (`dim_customer_analytics.customer_status`)
+- **Active**: Billing purchase within the last 3 months
+- **Inactive**: No purchase in the last 3+ months
+- **Prospect**: No revenue yet (no closed deal, no billing history)
 
 ## 🚀 Deployment Options
 
@@ -401,16 +406,18 @@ Use this checklist to validate the project setup:
 - [ ] Fact tables created: `SELECT COUNT(*) FROM fact_sales`
 - [ ] KPI views accessible: `SELECT * FROM kpi_total_revenue`
 - [ ] Dashboard starts: `streamlit run dashboard/app.py`
-- [ ] All 6 KPI cards display values
-- [ ] Revenue chart loads (2 sections)
-- [ ] Sales chart displays agents
-- [ ] Customer segmentation renders
+- [ ] All 6 executive KPI cards display non-zero values
+- [ ] Revenue trend chart renders with MoM % annotations
+- [ ] Cohort retention heatmap renders (not blank)
+- [ ] Customer segmentation and LTV charts render
+- [ ] Sales pipeline funnel shows all 4 deal stages
 - [ ] Support dashboard shows metrics
+- [ ] Sidebar filters (segment/product/priority) change the corresponding charts when toggled
+- [ ] SQL Explorer runs the default query and handles an invalid query gracefully
 
 ## 💡 Future Enhancements
 
 - **Real-time Data**: Connect to live APIs instead of CSV
-- **Advanced Filtering**: Date range, customer, product filters in dashboard
 - **Export Functionality**: PDF reports, Excel downloads
 - **Predictive Analytics**: Revenue forecasting, churn prediction
 - **Automated Refresh**: Scheduled data pipeline runs

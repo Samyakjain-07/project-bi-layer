@@ -63,17 +63,19 @@ def main():
         print(f'  ✗ Error in analytics: {e}')
         sys.exit(1)
     
-    # Verify
-    print('\nVerifying tables...')
-    tables = conn.execute("SELECT COUNT(*) as cnt FROM duckdb_tables() WHERE schema_name = 'main'").fetchall()
-    count = tables[0][0] if tables else 0
-    print(f'  ✓ Total objects created: {count}')
-    
-    # Check key tables
-    key_tables = ['fact_sales', 'fact_support', 'dim_customer_analytics', 'kpi_total_revenue']
-    result = conn.execute("SELECT table_name FROM duckdb_tables() WHERE schema_name = 'main' ORDER BY table_name").fetchall()
+    # Verify (information_schema.tables covers both base tables and views;
+    # duckdb_tables() alone omits views and under-reports what actually exists)
+    print('\nVerifying tables and views...')
+    result = conn.execute(
+        "SELECT table_name FROM information_schema.tables "
+        "WHERE table_schema = 'main' ORDER BY table_name"
+    ).fetchall()
     table_names = [row[0] for row in result]
-    
+    print(f'  ✓ Total objects created: {len(table_names)}')
+
+    # Check key tables/views
+    key_tables = ['fact_sales', 'fact_support', 'dim_customer_analytics', 'kpi_total_revenue']
+
     print('\nKey tables:')
     for tbl in key_tables:
         if tbl in table_names:
